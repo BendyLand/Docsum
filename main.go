@@ -9,78 +9,199 @@ import (
 	"strings"
 )
 
+type config struct {
+	dir        string
+	extensions []string
+	appendMode bool
+	showHelp   bool
+}
+
 func main() {
-	if len(os.Args) > 2 {
-		args := os.Args[1:]
-		paths, err := getDirContents(args)
-		checkError(err)
-		paths, err = filterDirContents(args, paths)
-		commentToken := getCommentToken(args[1])
-		checkError(err)
-		var contents []string
-		contents, err = getContentsFromFiles(paths, args[0])
-		checkError(err)
-		paths = isolateFileNames(paths)
-		resultStr := createResultString(paths, contents, commentToken)
-		if len(args) > 1 && sliceContainsString(args, "-a") {
-			appendToFile("summary.txt", resultStr)
-		} else {
-			err = os.WriteFile("summary.txt", []byte(resultStr), 0644)
-		}
-		checkError(err)
-		switch len(paths) {
-		case 0:
-			fmt.Println("No matching files found.")
-		case 1:
-			fmt.Println("File written to 'summary.txt'!")
-		default:
-			fmt.Println("Files written to 'summary.txt'!")
-		}
-	} else {
+	cfg, err := parseArgs(os.Args[1:])
+	if err != nil {
+		fmt.Println("Error:", err)
 		printUsage()
+		os.Exit(1)
+	}
+	if cfg.showHelp {
+		printUsage()
+		return
+	}
+
+	totalWritten, err := run(cfg, "summary.txt")
+	checkError(err)
+
+	switch totalWritten {
+	case 0:
+		fmt.Println("No matching files found.")
+	case 1:
+		fmt.Println("File written to 'summary.txt'!")
+	default:
+		fmt.Println("Files written to 'summary.txt'!")
 	}
 }
 
 func printUsage() {
-	fmt.Println(
-		"Usage: docsum <dir path> <file ext>",
-	)
+	fmt.Println("Usage: docsum [flags] <dir path> <file ext>")
+	fmt.Println("\nFlags:")
+	fmt.Println("  -a, --append       Append output to existing 'summary.txt'")
+	fmt.Println("      --then <ext>   Run again for an additional file extension (repeatable)")
+	fmt.Println("  -h, --help         Show this help message")
 }
 
-func getDirContents(args []string) ([]string, error) {
-	files := make([]string, 0)
-	var err error
-	if len(args) > 1 {
-		root := args[0]
-		fileSystem := os.DirFS(root)
-		err = fs.WalkDir(fileSystem, ".", func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			files = append(files, path)
-			return nil
-		})
-	} else {
-		err = fmt.Errorf("Not enough arguments.")
+func normalizeExt(ext string) (string, error) {
+	cleaned := strings.TrimPrefix(strings.TrimSpace(ext), ".")
+	if cleaned == "" {
+		return "", fmt.Errorf("invalid file extension %q", ext)
 	}
+	return cleaned, nil
+}
+
+func parseArgs(args []string) (config, error) {
+	var cfg config
+	if len(args) == 0 {
+		cfg.showHelp = true
+		return cfg, nil
+	}
+
+	var positionals []string
+	var thenExts []string
+	flagsDone := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+
+		if !flagsDone {
+			switch {
+			case arg == "--":
+				flagsDone = true
+				continue
+			case arg == "-h" || arg == "--help":
+				cfg.showHelp = true
+				return cfg, nil
+			case arg == "-a" || arg == "--append":
+				cfg.appendMode = true
+				continue
+			case arg == "--then":
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return cfg, fmt.Errorf("flag --then requires a file extension argument")
+				}
+				i++
+				ext, err := normalizeExt(args[i])
+				if err != nil {
+					return cfg, err
+				}
+				thenExts = append(thenExts, ext)
+				continue
+			case strings.HasPrefix(arg, "--then="):
+				val := strings.TrimPrefix(arg, "--then=")
+				ext, err := normalizeExt(val)
+				if err != nil {
+					return cfg, fmt.Errorf("flag --then requires a valid file extension argument")
+				}
+				thenExts = append(thenExts, ext)
+				continue
+			case strings.HasPrefix(arg, "-") && arg != "-":
+				return cfg, fmt.Errorf("unknown flag: %s", arg)
+			}
+		}
+
+		positionals = append(positionals, arg)
+	}
+
+	if len(positionals) < 2 {
+		return cfg, fmt.Errorf("expected <dir path> and <file ext>, got %d positional argument(s)", len(positionals))
+	}
+	if len(positionals) > 2 {
+		return cfg, fmt.Errorf("unexpected extra argument %q (use --then <ext> for additional extensions)", positionals[2])
+	}
+
+	primaryExt, err := normalizeExt(positionals[1])
+	if err != nil {
+		return cfg, err
+	}
+
+	cfg.dir = positionals[0]
+	cfg.extensions = append([]string{primaryExt}, thenExts...)
+	return cfg, nil
+}
+
+func run(cfg config, outputPath string) (int, error) {
+	allEntries, err := getDirContents(cfg.dir)
+	if err != nil {
+		return 0, err
+	}
+
+	shouldAppend := cfg.appendMode
+	totalFiles := 0
+
+	for _, ext := range cfg.extensions {
+		paths := filterDirContents(ext, allEntries)
+		if len(paths) == 0 {
+			continue
+		}
+
+		validPaths, contents, err := getContentsFromFiles(paths, cfg.dir)
+		if err != nil {
+			return totalFiles, err
+		}
+		if len(validPaths) == 0 {
+			continue
+		}
+
+		names := isolateFileNames(validPaths)
+		commentToken := getCommentToken(ext)
+		resultStr := createResultString(names, contents, commentToken)
+
+		if shouldAppend {
+			if err := appendToFile(outputPath, resultStr); err != nil {
+				return totalFiles, err
+			}
+		} else {
+			if err := os.WriteFile(outputPath, []byte(resultStr), 0644); err != nil {
+				return totalFiles, err
+			}
+			shouldAppend = true
+		}
+
+		totalFiles += len(validPaths)
+	}
+
+	return totalFiles, nil
+}
+
+func getDirContents(root string) ([]string, error) {
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%q is not a directory", root)
+	}
+
+	files := make([]string, 0)
+	fileSystem := os.DirFS(root)
+	err = fs.WalkDir(fileSystem, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			files = append(files, path)
+		}
+		return nil
+	})
 	return files, err
 }
 
-func filterDirContents(args []string, contents []string) ([]string, error) {
+func filterDirContents(ext string, contents []string) []string {
 	result := make([]string, 0)
-	var err error
-	if len(args) > 1 {
-		for _, entry := range contents {
-			ext := fmt.Sprintf(".%s", args[1])
-			if strings.HasSuffix(entry, ext) {
-				result = append(result, entry)
-			}
+	suffix := fmt.Sprintf(".%s", ext)
+	for _, entry := range contents {
+		if strings.HasSuffix(entry, suffix) {
+			result = append(result, entry)
 		}
-	} else {
-		err = fmt.Errorf("Not enough arguments. No entries removed.")
-		result = contents
 	}
-	return result, err
+	return result
 }
 
 func checkError(err error) {
@@ -90,36 +211,33 @@ func checkError(err error) {
 	}
 }
 
-func getContentsFromFiles(filepaths []string, root string) ([]string, error) {
-	result := make([]string, 0)
-	var err error
+func getContentsFromFiles(filepaths []string, root string) ([]string, []string, error) {
+	validPaths := make([]string, 0, len(filepaths))
+	result := make([]string, 0, len(filepaths))
+	dirFS := os.DirFS(root)
 
 	for _, path := range filepaths {
-		dirFS := os.DirFS(root)
 		contents, err := fs.ReadFile(dirFS, path)
 		if err != nil {
-			fmt.Println(err)
+			fmt.Fprintln(os.Stderr, "Warning:", err)
 			continue
 		}
+		validPaths = append(validPaths, path)
 		result = append(result, string(contents))
 	}
-	return result, err
+	return validPaths, result, nil
 }
 
 func isolateFileNames(filepaths []string) []string {
 	result := make([]string, len(filepaths))
 	for i, path := range filepaths {
-		if filepath.Base(path) != path {
-			result[i] = filepath.Base(path)
-		} else {
-			result[i] = path
-		}
+		result[i] = filepath.Base(path)
 	}
 	return result
 }
 
 func getCommentToken(ext string) string {
-	doubleSlashLangs := []string{"c", "h", "hpp" ,"cpp", "cc", "java", "js", "ts", "go", "odin", "rs", "zig"}
+	doubleSlashLangs := []string{"c", "h", "hpp", "cpp", "cc", "java", "js", "ts", "go", "odin", "rs", "zig"}
 	hashLangs := []string{"py", "rb"}
 	var result string
 	switch {
@@ -146,26 +264,22 @@ func createResultString(paths []string, contents []string, commentToken string) 
 	return result
 }
 
-func sliceContainsString(slice []string, target string) bool {
-	for _, item := range slice {
-		if strings.Contains(item, target) {
-			return true
-		}
-	}
-	return false
-}
-
-func appendToFile(path string, text string) {
+func appendToFile(path string, text string) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
-		fmt.Println("Unable to open 'summary.txt'")
-		os.Exit(1)
+		return fmt.Errorf("unable to open %q: %w", path, err)
 	}
 	defer file.Close()
-	text = fmt.Sprintf("\n%s", text)
-	if _, err := file.WriteString(text); err != nil {
-		fmt.Println("Unable to append to existing 'summary.txt'")
-		os.Exit(1)
-	}
 
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("unable to stat %q: %w", path, err)
+	}
+	if info.Size() > 0 {
+		text = fmt.Sprintf("\n%s", text)
+	}
+	if _, err := file.WriteString(text); err != nil {
+		return fmt.Errorf("unable to append to %q: %w", path, err)
+	}
+	return nil
 }
