@@ -13,6 +13,7 @@ func TestParseArgsPositions(t *testing.T) {
 		args       []string
 		wantDir    string
 		wantExts   []string
+		wantOut    string
 		wantAppend bool
 		wantHelp   bool
 		wantErr    bool
@@ -89,6 +90,49 @@ func TestParseArgsPositions(t *testing.T) {
 			wantAppend: true,
 		},
 		{
+			name:     "out flag short",
+			args:     []string{".", "c", "-o", "custom.txt"},
+			wantDir:  ".",
+			wantExts: []string{"c"},
+			wantOut:  "custom.txt",
+		},
+		{
+			name:     "out flag long at start",
+			args:     []string{"--out", "notes.md", ".", "c"},
+			wantDir:  ".",
+			wantExts: []string{"c"},
+			wantOut:  "notes.md",
+		},
+		{
+			name:     "out flag equals syntax",
+			args:     []string{".", "--out=dir/out.txt", "c"},
+			wantDir:  ".",
+			wantExts: []string{"c"},
+			wantOut:  "dir/out.txt",
+		},
+		{
+			name:     "short out flag equals syntax",
+			args:     []string{"-o=out.txt", ".", "c"},
+			wantDir:  ".",
+			wantExts: []string{"c"},
+			wantOut:  "out.txt",
+		},
+		{
+			name:    "missing out argument",
+			args:    []string{".", "c", "-o"},
+			wantErr: true,
+		},
+		{
+			name:    "out followed by another flag",
+			args:    []string{".", "c", "-o", "-a"},
+			wantErr: true,
+		},
+		{
+			name:    "empty out equals",
+			args:    []string{".", "c", "--out="},
+			wantErr: true,
+		},
+		{
 			name:     "help flag anywhere",
 			args:     []string{".", "c", "--help"},
 			wantHelp: true,
@@ -152,6 +196,13 @@ func TestParseArgsPositions(t *testing.T) {
 			if cfg.appendMode != tc.wantAppend {
 				t.Errorf("appendMode = %v, want %v", cfg.appendMode, tc.wantAppend)
 			}
+			expectedOut := tc.wantOut
+			if expectedOut == "" {
+				expectedOut = defaultOutputFile
+			}
+			if cfg.outFile != expectedOut {
+				t.Errorf("outFile = %q, want %q", cfg.outFile, expectedOut)
+			}
 		})
 	}
 }
@@ -177,11 +228,11 @@ func TestRunWithThenAndAppend(t *testing.T) {
 	writeTestFile("script.py", "print('hi')")
 
 	t.Run("h then c", func(t *testing.T) {
-		cfg, err := parseArgs([]string{srcDir, "h", "--then", "c"})
+		cfg, err := parseArgs([]string{srcDir, "h", "--then", "c", "-o", outFile})
 		if err != nil {
 			t.Fatal(err)
 		}
-		count, err := run(cfg, outFile)
+		count, err := run(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,11 +251,11 @@ func TestRunWithThenAndAppend(t *testing.T) {
 	})
 
 	t.Run("first ext empty still overwrites old summary cleanly", func(t *testing.T) {
-		cfg, err := parseArgs([]string{srcDir, "rs", "--then", "c"})
+		cfg, err := parseArgs([]string{"--out", outFile, srcDir, "rs", "--then", "c"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		count, err := run(cfg, outFile)
+		count, err := run(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,11 +274,11 @@ func TestRunWithThenAndAppend(t *testing.T) {
 	})
 
 	t.Run("append flag at start combined with then", func(t *testing.T) {
-		cfg, err := parseArgs([]string{"-a", "--then", "py", srcDir, "h"})
+		cfg, err := parseArgs([]string{"-a", "-o", outFile, "--then", "py", srcDir, "h"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		count, err := run(cfg, outFile)
+		count, err := run(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

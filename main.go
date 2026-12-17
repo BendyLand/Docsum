@@ -9,9 +9,12 @@ import (
 	"strings"
 )
 
+const defaultOutputFile = "summary.txt"
+
 type config struct {
 	dir        string
 	extensions []string
+	outFile    string
 	appendMode bool
 	showHelp   bool
 }
@@ -28,23 +31,24 @@ func main() {
 		return
 	}
 
-	totalWritten, err := run(cfg, "summary.txt")
+	totalWritten, err := run(cfg)
 	checkError(err)
 
 	switch totalWritten {
 	case 0:
 		fmt.Println("No matching files found.")
 	case 1:
-		fmt.Println("File written to 'summary.txt'!")
+		fmt.Printf("File written to '%s'!\n", cfg.outFile)
 	default:
-		fmt.Println("Files written to 'summary.txt'!")
+		fmt.Printf("Files written to '%s'!\n", cfg.outFile)
 	}
 }
 
 func printUsage() {
 	fmt.Println("Usage: docsum [flags] <dir path> <file ext>")
 	fmt.Println("\nFlags:")
-	fmt.Println("  -a, --append       Append output to existing 'summary.txt'")
+	fmt.Println("  -o, --out <file>   Output file path (default 'summary.txt')")
+	fmt.Println("  -a, --append       Append output to existing output file")
 	fmt.Println("      --then <ext>   Run again for an additional file extension (repeatable)")
 	fmt.Println("  -h, --help         Show this help message")
 }
@@ -58,7 +62,9 @@ func normalizeExt(ext string) (string, error) {
 }
 
 func parseArgs(args []string) (config, error) {
-	var cfg config
+	cfg := config{
+		outFile: defaultOutputFile,
+	}
 	if len(args) == 0 {
 		cfg.showHelp = true
 		return cfg, nil
@@ -81,6 +87,30 @@ func parseArgs(args []string) (config, error) {
 				return cfg, nil
 			case arg == "-a" || arg == "--append":
 				cfg.appendMode = true
+				continue
+			case arg == "-o" || arg == "--out":
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return cfg, fmt.Errorf("flag %s requires a file path argument", arg)
+				}
+				i++
+				out := strings.TrimSpace(args[i])
+				if out == "" {
+					return cfg, fmt.Errorf("flag %s requires a valid file path argument", arg)
+				}
+				cfg.outFile = out
+				continue
+			case strings.HasPrefix(arg, "-o=") || strings.HasPrefix(arg, "--out="):
+				flagName := "-o"
+				val := strings.TrimPrefix(arg, "-o=")
+				if strings.HasPrefix(arg, "--out=") {
+					flagName = "--out"
+					val = strings.TrimPrefix(arg, "--out=")
+				}
+				val = strings.TrimSpace(val)
+				if val == "" {
+					return cfg, fmt.Errorf("flag %s requires a valid file path argument", flagName)
+				}
+				cfg.outFile = val
 				continue
 			case arg == "--then":
 				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
@@ -126,7 +156,12 @@ func parseArgs(args []string) (config, error) {
 	return cfg, nil
 }
 
-func run(cfg config, outputPath string) (int, error) {
+func run(cfg config) (int, error) {
+	outputPath := cfg.outFile
+	if outputPath == "" {
+		outputPath = defaultOutputFile
+	}
+
 	allEntries, err := getDirContents(cfg.dir)
 	if err != nil {
 		return 0, err
